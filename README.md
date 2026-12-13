@@ -19,7 +19,7 @@ Tiện ích hỗ trợ tra cứu nhanh dữ liệu câu hỏi cục bộ (`data.
 4. Sao chép mảng chuỗi được in ra, dán vào biến `ENCRYPTED_KEYS` trong file `background.js`, lưu file và bấm **Reload** trên trang quản lý tiện ích.
 
 ## 3. Cài đặt và sử dụng trên máy khác
-1. Tải gói mã nguồn về máy và giải nén ra một thư mục cố định.
+1. Tải gói mã nguồn về máy ( https://github.com/nongdat1503/toolAI ) và giải nén ra một thư mục cố định.
 2. Mở `chrome://extensions` (hoặc `edge://extensions`), bật **Developer mode** ở góc trên bên phải.
 3. Kéo thả thư mục vừa giải nén vào trang (hoặc bấm **Load unpacked** → chọn thư mục).
 4. Mở trang web cần dùng, nhấn `Alt + X`, nhập **mật khẩu** của bạn rồi bấm `OK` hoặc `Enter`.
