@@ -1,31 +1,61 @@
-# Exam Helper Stealth (v12 - Session)
+# Exam Helper Stealth (Phiên bản V25)
 
-Tiện ích hỗ trợ tra cứu nhanh dữ liệu câu hỏi cục bộ (`data.js`) và hỏi đáp ngắn gọn qua Gemini API với cơ chế mã hóa API key bằng mật khẩu (`AES-GCM 256-bit` + `PBKDF2-SHA256`).
+Tiện ích mở rộng trình duyệt (Manifest V3) hỗ trợ tra cứu nhanh từ kho dữ liệu cục bộ (`data.js`) kết hợp trợ lý AI (Gemini) với cơ chế bảo vệ API Key bằng mã hóa **AES-GCM + PBKDF2** và lưu trữ phiên làm việc trong bộ nhớ tạm (`chrome.storage.session`).
 
-## 1. Cấu trúc thư mục
-- `manifest.json`: Cấu hình tiện ích Chrome/Edge (Manifest V3).
-- `background.js`: Service worker xử lý giải mã key theo phiên (`chrome.storage.session`) và gọi Gemini API.
-- `content.js`: Giao diện nổi ẩn danh (`Alt + X`), tìm kiếm nhanh trong `data.js` và gửi câu hỏi.
-- `data.js`: Kho dữ liệu câu hỏi/đáp án cục bộ.
-- `README.md`: Tài liệu hướng dẫn sử dụng.
+---
 
-## 2. Tạo chuỗi mã hóa cho API Key (chỉ làm 1 lần)
-1. Mở `chrome://extensions` (hoặc `edge://extensions`), bật **Developer mode**, bấm **Load unpacked** và chọn thư mục này.
-2. Ở mục **Service worker** của tiện ích, bấm **Inspect** để mở DevTools Console.
-3. Chạy lệnh sau (thay bằng danh sách key thật và mật khẩu của bạn):
-   ```js
-   await encryptKeysWithPassword(["KEY_1", "KEY_2", "KEY_3", "KEY_4"], "mat_khau_cua_ban")
-   ```
-4. Sao chép mảng chuỗi được in ra, dán vào biến `ENCRYPTED_KEYS` trong file `background.js`, lưu file và bấm **Reload** trên trang quản lý tiện ích.
+## 1. Tính năng nổi bật
 
-## 3. Cài đặt và sử dụng trên máy khác
-1. Tải gói mã nguồn về máy ( https://github.com/nongdat1503/toolAI ) và giải nén ra một thư mục cố định.
-2. Mở `chrome://extensions` (hoặc `edge://extensions`), bật **Developer mode** ở góc trên bên phải.
-3. Kéo thả thư mục vừa giải nén vào trang (hoặc bấm **Load unpacked** → chọn thư mục).
-4. Mở trang web cần dùng, nhấn `Alt + X`, nhập **mật khẩu** của bạn rồi bấm `OK` hoặc `Enter`.
+* **Bảo mật API Key theo phiên:** Hỗ trợ xoay vòng nhiều API Key đã mã hóa; chỉ cần nhập mật khẩu giải mã **1 lần duy nhất** cho mỗi phiên trình duyệt (tự động xóa sạch khỏi RAM khi đóng trình duyệt hoặc tắt phiên ẩn danh).
+* **Tra cứu kép (Kho cục bộ + AI):** Ưu tiên tìm kiếm tức thì trong `QUESTION_BANK` (`data.js`); nếu không có sẵn hoặc khi gửi cụm nhiều câu hỏi, tự động chuyển sang AI để xử lý.
+* **Chế độ quét 2 bước (`Alt + C`):** Dành riêng cho bài đọc điền từ (*cloze test*) hoặc bài đọc hiểu dài — quét ngữ cảnh ở bước 1 (`2B:1/2`) và quét danh sách câu hỏi/đáp án ở bước 2 (`2B:2/2`) để tự động ghép và gửi một lượt.
+* **Xử lý nhiều câu hỏi cùng lúc:** Tự động nhận diện văn bản chứa nhiều câu hỏi đánh số (`1.`, `Câu 1:`, `(1)`, `[1]`, ...) và trả về đáp án tóm gọn nhất cho **từng câu trên từng dòng riêng biệt**.
+* **Hoạt động ổn định trên web phức tạp:** Bắt phím tắt và thao tác quét chuột ở pha `capture: true`, hạn chế xung đột với script của trang và không bị đóng nhầm khung khi trang có nhiều `iframe`.
+* **An toàn ngữ cảnh (`Context Invalidated`):** Tự động kiểm tra trạng thái kết nối của extension để tránh lỗi treo ngầm sau khi Reload tiện ích.
 
-## 4. Phím tắt & thao tác
-- `Alt + X`: Bật/tắt khung tra cứu.
-- `Esc` hoặc chuyển sang cửa sổ khác: Tự động ẩn khung ngay lập tức.
-- **Nhập mật khẩu:** Chỉ cần nhập **1 lần duy nhất** cho cả phiên trình duyệt (`chrome.storage.session` giữ trạng thái xuyên suốt khi service worker nghỉ và tự xóa sạch khi đóng trình duyệt).
-- **Click vào đáp án:** Tự động sao chép nội dung đáp án vào clipboard.
+---
+
+## 2. Cấu trúc thư mục
+
+```text
+exam-helper-stealth/
+├── manifest.json     # Cấu hình tiện ích Manifest V3
+├── background.js     # Service Worker xử lý giải mã key, xoay vòng key và gọi API
+├── content.js        # Giao diện nổi tối giản, tìm kiếm cục bộ, xử lý 1 bước / 2 bước
+├── data.js           # Kho dữ liệu câu hỏi & đáp án cục bộ (QUESTION_BANK)
+└── README.md         # Tài liệu hướng dẫn cài đặt và sử dụng
+```
+
+---
+
+## 3. Hướng dẫn cài đặt
+
+1. Giải nén hoặc đặt toàn bộ các file trên vào cùng một thư mục trên máy tính.
+2. Mở trình duyệt Chrome hoặc Microsoft Edge, truy cập `chrome://extensions` (hoặc `edge://extensions`).
+3. Bật công tắc **Developer mode** (Chế độ dành cho nhà phát triển) ở góc trên.
+4. Bấm **Load unpacked** (Tải tiện ích đã giải nén) và chọn thư mục chứa mã nguồn.
+5. *(Tùy chọn - dùng trong chế độ ẩn danh)*: Bấm **Details** (Chi tiết) trên thẻ tiện ích → bật **Allow in Incognito** (hoặc **Allow in InPrivate** trên Edge).
+6. Tải lại (`F5`) các trang web đang mở trước khi sử dụng.
+
+---
+
+## 4. Phím tắt & Thao tác sử dụng
+
+| Phím tắt / Thao tác | Chức năng |
+| :--- | :--- |
+| **`Alt + X`** | Bật hoặc tắt khung tra cứu nhanh trên trang hiện tại. |
+| **`Alt + C`** | Bật hoặc tắt **chế độ quét 2 bước** (`1B` $\leftrightarrow$ `2B:1/2`). |
+| **`Esc`** | Đóng nhanh khung tra cứu và dọn vùng chọn văn bản. |
+| **Bôi đen văn bản (Chế độ `1B`)** | Tự động tìm trong kho `data.js` hoặc gửi trực tiếp lên AI trong 1 bước. |
+| **Bôi đen lần 1 & 2 (Chế độ `2B`)** | **Lần 1 (`2B:1/2`):** Lưu tạm đoạn văn/ngữ cảnh.<br>**Lần 2 (`2B:2/2`):** Ghép đoạn 1 + đoạn 2 và gửi xử lý một lượt. |
+| **Click vào dòng đáp án** | Sao chép nhanh đáp án vào Clipboard. |
+| **Thanh trượt góc phải header** | Điều chỉnh độ mờ của khung (`0.05` đến `0.50`). |
+| **Nút `AI` / `OFF`** | Bật hoặc tắt tính năng tự động hỏi AI khi không thấy trong `data.js`. |
+
+---
+
+## 5. Lưu ý vận hành & Dọn dẹp
+
+* **Cập nhật file `data.js` hoặc `content.js`:** Sau khi sửa file trong thư mục, hãy vào `chrome://extensions` bấm biểu tượng **Reload** trên tiện ích và nhấn `F5` tải lại tab trang web để áp dụng.
+* **Cửa sổ ẩn danh:** Phiên ẩn danh có vùng nhớ `chrome.storage.session` tách biệt với cửa sổ thường nên cần nhập lại mật khẩu mở khóa 1 lần khi mở phiên ẩn danh mới.
+* **Gỡ bỏ hoàn toàn:** Bấm **Remove** trên `chrome://extensions`, sau đó xóa thư mục mã nguồn cục bộ và file `.zip` đã tải về máy.
