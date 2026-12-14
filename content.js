@@ -1,5 +1,5 @@
 // =================================================================
-// LOGIC XỬ LÝ V21 - ẨN PHẦN KEY CHUNG + NHẬP 1 LẦN TRONG PHIÊN + SẠCH KHI TẮT
+// LOGIC XỬ LÝ V23 - HỖ TRỢ NHIỀU CÂU HỎI TÓM GỌN + QUÉT 2 BƯỚC (Alt+Z) + CAPTURE
 // =================================================================
 
 var DATA = [];
@@ -53,17 +53,55 @@ function highlightCode(text) {
         .replace(/(\/\/.*)/g, '<span style="color:#4d7c0f">$1</span>');
 }
 
-function condenseAnswer(ans) {
-    let cleaned = String(ans || "").trim();
+function condenseSingleLine(line) {
+    let cleaned = String(line || "").trim();
     if (!cleaned) return "";
     cleaned = cleaned.replace(/^(đáp án đúng\s*(là)?\s*:|đáp án\s*:|chọn\s*:)/i, "").trim();
     if (cleaned.includes('{') || cleaned.includes(';') || cleaned.includes('(')) {
         return cleaned;
     }
-    const firstLine = cleaned.split(/\r?\n/).map(s => s.trim()).filter(Boolean)[0] || cleaned;
-    const withoutExplanation = firstLine.split(/\s*(?:—|--| - |:\s*giải thích|vì\s+)/i)[0].trim() || firstLine;
+    const withoutExplanation = cleaned.split(/\s*(?:—|--|:\s*giải thích|vì\s+)/i)[0].trim() || cleaned;
     const firstSentence = withoutExplanation.split(/(?<=[.!?])\s+/)[0] || withoutExplanation;
     return firstSentence.length > 90 ? firstSentence.slice(0, 87).trim() + "..." : firstSentence;
+}
+
+function condenseAnswer(ans) {
+    let cleaned = String(ans || "").trim();
+    if (!cleaned) return "";
+    const lines = cleaned.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    // Nếu AI trả về nhiều dòng (mỗi câu/ý 1 dòng), giữ đủ các dòng và rút gọn từng dòng
+    if (lines.length > 1) {
+        return lines.map(condenseSingleLine).filter(Boolean).join("\n");
+    }
+    return condenseSingleLine(lines[0] || cleaned);
+}
+
+// Kiểm tra xem nội dung gửi lên có chứa nhiều câu hỏi/ý hay không
+function isMultiQuestionInput(rawText) {
+    const text = String(rawText || "").trim();
+    if (!text) return false;
+    const lines = text.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    const numberedLines = lines.filter(l => /^(?:câu\s*\d+|question\s*\d+|q\s*\d+|\d+[\.\)\:\-]|[\(\[]\d+[\)\]])\s*/i.test(l));
+    if (numberedLines.length >= 2) return true;
+    const inlineMarkers = text.match(/(?:^|\s)(?:câu\s*\d+[\.\:\)]|\(\d+\)|\[\d+\]|\b\d+[\.\)])\s+/gi) || [];
+    if (inlineMarkers.length >= 2) return true;
+    const qMarks = (text.match(/\?/g) || []).length;
+    if (qMarks >= 2) return true;
+    return false;
+}
+
+function buildGeminiPayload(keyword) {
+    if (!isMultiQuestionInput(keyword)) {
+        return keyword;
+    }
+    return [
+        "YÊU CẦU ĐỊNH DẠNG BẮT BUỘC (CÓ NHIỀU CÂU HỎI / Ý):",
+        "- Trả lời ĐẦY ĐỦ TẤT CẢ các câu hỏi/ý có trong nội dung dưới đây, KHÔNG bỏ sót câu nào.",
+        "- Mỗi câu/ý viết trên MỘT DÒNG riêng theo đúng số thứ tự (ví dụ: 1: A | hoặc Câu 1: <đáp án ngắn nhất>).",
+        "- Chỉ ghi đáp án cốt lõi ngắn gọn nhất cho từng câu, tuyệt đối KHÔNG giải thích dài dòng.",
+        "---",
+        keyword
+    ].join("\n");
 }
 
 try {
@@ -72,6 +110,8 @@ try {
     let searchSeq = 0;
     let selectionTimer = null;
     let activePanel = null;
+    let twoStepMode = false;
+    let stagedPart1 = "";
 
     function destroyPanel() {
         searchSeq++;
@@ -142,6 +182,25 @@ try {
         const controlsRight = document.createElement('div');
         controlsRight.style.cssText = "display:flex; align-items:center; gap: 5px;";
 
+        const stepBadge = document.createElement('button');
+        stepBadge.type = "button";
+        stepBadge.title = "Bật/tắt chế độ quét 2 bước (Alt+Z)";
+        const syncStepUI = () => {
+            if (!twoStepMode) {
+                stepBadge.innerText = "1B";
+                stepBadge.style.cssText = `background: rgba(148, 163, 184, 0.12); color: #64748b; border: 1px solid rgba(25, 118, 210, 0.22); border-radius: 3px; padding: 1px 4px; font-size: 10px; cursor: pointer;`;
+            } else {
+                stepBadge.innerText = stagedPart1 ? "2B:2/2" : "2B:1/2";
+                stepBadge.style.cssText = `background: rgba(21, 101, 192, 0.16); color: #0f172a; border: 1px solid rgba(25, 118, 210, 0.35); border-radius: 3px; padding: 1px 4px; font-size: 10px; font-weight: 600; cursor: pointer;`;
+            }
+        };
+        syncStepUI();
+        stepBadge.onclick = () => {
+            twoStepMode = !twoStepMode;
+            if (!twoStepMode) stagedPart1 = "";
+            syncStepUI();
+        };
+
         const aiToggleBtn = document.createElement('button');
         aiToggleBtn.type = "button";
         aiToggleBtn.innerText = autoAskGemini ? "AI" : "OFF";
@@ -164,13 +223,14 @@ try {
         range.oninput = (e) => { cmd.style.opacity = e.target.value; };
         opacityContainer.appendChild(range);
 
+        controlsRight.appendChild(stepBadge);
         controlsRight.appendChild(aiToggleBtn);
         controlsRight.appendChild(opacityContainer);
         header.appendChild(title);
         header.appendChild(controlsRight);
         cmd.appendChild(header);
 
-        // Thanh nhập phần ký tự thiếu (chỉ hiện khi chưa mở khóa trong phiên)
+        // Thanh nhập mật khẩu (chỉ hiện khi chưa mở khóa trong phiên)
         let keyBar = null;
         let keyInput = null;
         if (!status.unlocked) {
@@ -243,7 +303,7 @@ try {
                 aDiv.title = "Click để copy";
                 aDiv.innerHTML = highlightCode(shortAns);
                 aDiv.onclick = function () {
-                    navigator.clipboard.writeText(item.a);
+                    navigator.clipboard.writeText(shortAns || item.a);
                     this.style.color = "#1565c0";
                     setTimeout(() => this.style.color = "#0f172a", 250);
                 };
@@ -254,8 +314,9 @@ try {
         }
 
         function requestGemini(question) {
+            const payload = buildGeminiPayload(question);
             return new Promise((resolve, reject) => {
-                chrome.runtime.sendMessage({ type: "ASK_GEMINI", question }, (response) => {
+                chrome.runtime.sendMessage({ type: "ASK_GEMINI", question: payload }, (response) => {
                     if (chrome.runtime.lastError) {
                         reject(new Error(chrome.runtime.lastError.message));
                         return;
@@ -282,40 +343,44 @@ try {
             const words = tokens(n);
             if (c.length < 2) return;
 
+            const multiQ = isMultiQuestionInput(keyword);
             let results = [];
 
-            let hits = [];
-            for (const e of INDEX) {
-                let found;
-                if (words.length === 1 && c.length < 6) {
-                    found = e.words.has(words[0]);
-                } else {
-                    found = e.n.includes(n) || (c.length >= 6 && e.c.includes(c));
-                }
-                if (found) hits.push({ item: e.item, score: c.length / Math.max(e.c.length, 1) });
-            }
-
-            if (hits.length > 0) {
-                hits.sort((a, b) => b.score - a.score);
-                if (hits[0].score >= 0.85) {
-                    results = hits.filter(h => h.score >= hits[0].score - 0.05).slice(0, 2).map(x => x.item);
-                } else {
-                    results = hits.slice(0, 8).map(x => x.item);
-                }
-            } else if (words.length >= 3) {
-                let cand = [];
+            // Nếu là cụm nhiều câu hỏi cùng lúc, ưu tiên hỏi thẳng AI để trả đủ từng câu
+            if (!multiQ) {
+                let hits = [];
                 for (const e of INDEX) {
-                    let m = 0;
-                    for (const w of words) if (e.words.has(w)) m++;
-                    const cov = m / words.length;
-                    if (cov < 0.85) continue;
-                    const prec = m / Math.max(e.words.size, 1);
-                    cand.push({ item: e.item, score: cov * 0.7 + Math.min(prec * 2, 1) * 0.3 });
+                    let found;
+                    if (words.length === 1 && c.length < 6) {
+                        found = e.words.has(words[0]);
+                    } else {
+                        found = e.n.includes(n) || (c.length >= 6 && e.c.includes(c));
+                    }
+                    if (found) hits.push({ item: e.item, score: c.length / Math.max(e.c.length, 1) });
                 }
-                if (cand.length) {
-                    cand.sort((a, b) => b.score - a.score);
-                    const top = cand[0].score;
-                    results = cand.filter(x => x.score >= top - 0.1).slice(0, 5).map(x => x.item);
+
+                if (hits.length > 0) {
+                    hits.sort((a, b) => b.score - a.score);
+                    if (hits[0].score >= 0.85) {
+                        results = hits.filter(h => h.score >= hits[0].score - 0.05).slice(0, 2).map(x => x.item);
+                    } else {
+                        results = hits.slice(0, 8).map(x => x.item);
+                    }
+                } else if (words.length >= 3) {
+                    let cand = [];
+                    for (const e of INDEX) {
+                        let m = 0;
+                        for (const w of words) if (e.words.has(w)) m++;
+                        const cov = m / words.length;
+                        if (cov < 0.85) continue;
+                        const prec = m / Math.max(e.words.size, 1);
+                        cand.push({ item: e.item, score: cov * 0.7 + Math.min(prec * 2, 1) * 0.3 });
+                    }
+                    if (cand.length) {
+                        cand.sort((a, b) => b.score - a.score);
+                        const top = cand[0].score;
+                        results = cand.filter(x => x.score >= top - 0.1).slice(0, 5).map(x => x.item);
+                    }
                 }
             }
 
@@ -352,7 +417,7 @@ try {
 
         let isDragging = false, offsetX, offsetY;
         header.addEventListener('mousedown', (e) => {
-            if (e.target === range || e.target === aiToggleBtn) return;
+            if (e.target === range || e.target === aiToggleBtn || e.target === stepBadge) return;
             isDragging = true;
             offsetX = e.clientX - cmd.offsetLeft;
             offsetY = e.clientY - cmd.offsetTop;
@@ -377,6 +442,7 @@ try {
         activePanel = {
             el: cmd,
             doSearch,
+            syncStepUI,
             cleanup: () => {
                 document.removeEventListener('mousemove', onMouseMove);
                 document.removeEventListener('mouseup', onMouseUp);
@@ -403,16 +469,46 @@ try {
             if (!activePanel || !activePanel.el) return;
             const text = window.getSelection().toString().trim();
             if (text && text.length > 1) {
+                if (twoStepMode) {
+                    if (!stagedPart1) {
+                        stagedPart1 = text;
+                        if (typeof activePanel.syncStepUI === 'function') activePanel.syncStepUI();
+                        const out = activePanel.el.querySelector('div:last-child');
+                        if (out) out.innerHTML = '<div style="color:#1565c0; font-style:italic; font-size:11px;">// Đã giữ đoạn 1. Quét tiếp phần 2...</div>';
+                        return;
+                    } else {
+                        const combined = `[ĐOẠN ĐỌC / NGỮ CẢNH]\n${stagedPart1}\n\n[CÂU HỎI / LỰA CHỌN]\n${text}`;
+                        stagedPart1 = "";
+                        if (typeof activePanel.syncStepUI === 'function') activePanel.syncStepUI();
+                        const inp = activePanel.el.querySelector('input[type="text"]');
+                        if (inp) inp.value = combined;
+                        activePanel.doSearch(combined, { fromSelection: true });
+                        return;
+                    }
+                }
                 const inp = activePanel.el.querySelector('input[type="text"]');
                 if (inp) inp.value = text;
                 activePanel.doSearch(text, { fromSelection: true });
             }
         }, 250);
-    });
+    }, true);
 
     document.addEventListener('keydown', (e) => {
+        if (e.altKey && e.code === 'KeyZ') {
+            e.preventDefault();
+            e.stopPropagation();
+            twoStepMode = !twoStepMode;
+            if (!twoStepMode) stagedPart1 = "";
+            if (!activePanel || !activePanel.el) {
+                createPanel();
+            } else if (typeof activePanel.syncStepUI === 'function') {
+                activePanel.syncStepUI();
+            }
+            return;
+        }
         if (e.altKey && e.code === 'KeyX') {
             e.preventDefault();
+            e.stopPropagation();
             if (activePanel && activePanel.el) {
                 destroyPanel();
             } else {
@@ -420,13 +516,11 @@ try {
             }
         }
         if (e.code === 'Escape' && activePanel && activePanel.el) {
+            e.stopPropagation();
             destroyPanel();
         }
-    });
+    }, true);
 
-    window.addEventListener('blur', () => {
-        if (activePanel && activePanel.el) destroyPanel();
-    });
     document.addEventListener('visibilitychange', () => {
         if (document.hidden && activePanel && activePanel.el) destroyPanel();
     });
