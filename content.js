@@ -1,5 +1,5 @@
 // =================================================================
-// LOGIC XỬ LÝ V23 - HỖ TRỢ NHIỀU CÂU HỎI TÓM GỌN + QUÉT 2 BƯỚC (Alt+Z) + CAPTURE
+// LOGIC XỬ LÝ V25 - AN TOÀN CONTEXT + NHIỀU CÂU HỎI + QUÉT 2 BƯỚC (Alt+C) + Alt+X
 // =================================================================
 
 var DATA = [];
@@ -69,14 +69,12 @@ function condenseAnswer(ans) {
     let cleaned = String(ans || "").trim();
     if (!cleaned) return "";
     const lines = cleaned.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-    // Nếu AI trả về nhiều dòng (mỗi câu/ý 1 dòng), giữ đủ các dòng và rút gọn từng dòng
     if (lines.length > 1) {
         return lines.map(condenseSingleLine).filter(Boolean).join("\n");
     }
     return condenseSingleLine(lines[0] || cleaned);
 }
 
-// Kiểm tra xem nội dung gửi lên có chứa nhiều câu hỏi/ý hay không
 function isMultiQuestionInput(rawText) {
     const text = String(rawText || "").trim();
     if (!text) return false;
@@ -104,6 +102,14 @@ function buildGeminiPayload(keyword) {
     ].join("\n");
 }
 
+function isContextValid() {
+    try {
+        return Boolean(typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id);
+    } catch (_e) {
+        return false;
+    }
+}
+
 try {
     const DEFAULT_OPACITY = "0.05";
     let autoAskGemini = true;
@@ -121,6 +127,9 @@ try {
             const sel = window.getSelection();
             if (sel && sel.rangeCount > 0) sel.removeAllRanges();
         } catch (_e) {}
+        if (activePanel && typeof activePanel.cleanup === 'function') {
+            try { activePanel.cleanup(); } catch (_e) {}
+        }
         if (activePanel && activePanel.el) {
             activePanel.el.remove();
         }
@@ -129,38 +138,82 @@ try {
         activePanel = null;
     }
 
-    function checkKeyStatus() {
-        return new Promise((resolve) => {
-            chrome.runtime.sendMessage({ type: "CHECK_KEY_STATUS" }, (res) => {
-                if (chrome.runtime.lastError || !res || !res.ok) {
-                    resolve({ unlocked: false, hintLen: 17 });
+    function sendRuntimeMessageSafe(message) {
+        return new Promise((resolve, reject) => {
+            if (!isContextValid()) {
+                reject(new Error("CONTEXT_INVALIDATED"));
+                return;
+            }
+            try {
+                chrome.runtime.sendMessage(message, (res) => {
+                    try {
+                        if (!isContextValid()) {
+                            reject(new Error("CONTEXT_INVALIDATED"));
+                            return;
+                        }
+                        const err = chrome.runtime.lastError;
+                        if (err) {
+                            const msg = String(err.message || "");
+                            if (/context invalidated/i.test(msg)) {
+                                reject(new Error("CONTEXT_INVALIDATED"));
+                            } else {
+                                reject(new Error(msg));
+                            }
+                            return;
+                        }
+                        resolve(res);
+                    } catch (innerErr) {
+                        reject(innerErr);
+                    }
+                });
+            } catch (syncErr) {
+                const msg = String(syncErr?.message || "");
+                if (/context invalidated/i.test(msg)) {
+                    reject(new Error("CONTEXT_INVALIDATED"));
                 } else {
-                    resolve(res);
+                    reject(syncErr);
                 }
-            });
+            }
         });
     }
 
-    function unlockKeys(secretPart) {
-        return new Promise((resolve, reject) => {
-            chrome.runtime.sendMessage({ type: "UNLOCK_KEYS", secretPart }, (res) => {
-                if (chrome.runtime.lastError) {
-                    reject(new Error(chrome.runtime.lastError.message));
-                    return;
-                }
-                if (!res || !res.ok) {
-                    reject(new Error(res?.error || "Không ghép được key."));
-                    return;
-                }
-                resolve(res);
-            });
-        });
+    async function checkKeyStatus() {
+        try {
+            const res = await sendRuntimeMessageSafe({ type: "CHECK_KEY_STATUS" });
+            if (!res || !res.ok) {
+                return { unlocked: false, hintLen: 17, invalidated: false };
+            }
+            return { ...res, invalidated: false };
+        } catch (err) {
+            return {
+                unlocked: false,
+                hintLen: 17,
+                invalidated: err && err.message === "CONTEXT_INVALIDATED"
+            };
+        }
+    }
+
+    async function unlockKeys(secretPart) {
+        const res = await sendRuntimeMessageSafe({ type: "UNLOCK_KEYS", secretPart });
+        if (!res || !res.ok) {
+            throw new Error(res?.error || "Không ghép được key.");
+        }
+        return res;
     }
 
     async function createPanel() {
         destroyPanel();
 
+        if (!isContextValid()) {
+            return;
+        }
+
         const status = await checkKeyStatus();
+        if (status.invalidated || !isContextValid()) {
+            destroyPanel();
+            return;
+        }
+
         const cmd = document.createElement('div');
         cmd.id = 'gemini-cmd-v14';
         cmd.style.cssText = `
@@ -184,7 +237,7 @@ try {
 
         const stepBadge = document.createElement('button');
         stepBadge.type = "button";
-        stepBadge.title = "Bật/tắt chế độ quét 2 bước (Alt+Z)";
+        stepBadge.title = "Bật/tắt chế độ quét 2 bước (Alt+C)";
         const syncStepUI = () => {
             if (!twoStepMode) {
                 stepBadge.innerText = "1B";
@@ -253,10 +306,14 @@ try {
                 try {
                     await unlockKeys(val);
                     keyInput.value = '';
-                    keyBar.remove();
+                    if (keyBar) keyBar.remove();
                     keyBar = null;
                 } catch (err) {
-                    output.innerHTML = `<div style="color:#b91c1c; font-size:11px;">// ${escapeHtml(err.message)}</div>`;
+                    if (err && err.message === "CONTEXT_INVALIDATED") {
+                        output.innerHTML = `<div style="color:#b45309; font-size:11px;">// Extension vừa cập nhật. Bấm F5 tải lại trang...</div>`;
+                    } else {
+                        output.innerHTML = `<div style="color:#b91c1c; font-size:11px;">// ${escapeHtml(err.message)}</div>`;
+                    }
                 }
             };
 
@@ -303,7 +360,10 @@ try {
                 aDiv.title = "Click để copy";
                 aDiv.innerHTML = highlightCode(shortAns);
                 aDiv.onclick = function () {
-                    navigator.clipboard.writeText(shortAns || item.a);
+                    const textToCopy = shortAns || item.a;
+                    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                        navigator.clipboard.writeText(textToCopy).catch(() => {});
+                    }
                     this.style.color = "#1565c0";
                     setTimeout(() => this.style.color = "#0f172a", 250);
                 };
@@ -313,21 +373,13 @@ try {
             });
         }
 
-        function requestGemini(question) {
+        async function requestGemini(question) {
             const payload = buildGeminiPayload(question);
-            return new Promise((resolve, reject) => {
-                chrome.runtime.sendMessage({ type: "ASK_GEMINI", question: payload }, (response) => {
-                    if (chrome.runtime.lastError) {
-                        reject(new Error(chrome.runtime.lastError.message));
-                        return;
-                    }
-                    if (!response || !response.ok) {
-                        reject(new Error(response?.error || "Lỗi không xác định từ Gemini."));
-                        return;
-                    }
-                    resolve(response.answer);
-                });
-            });
+            const response = await sendRuntimeMessageSafe({ type: "ASK_GEMINI", question: payload });
+            if (!response || !response.ok) {
+                throw new Error(response?.error || "Lỗi không xác định từ Gemini.");
+            }
+            return response.answer;
         }
 
         async function doSearch(keyword, options = {}) {
@@ -346,7 +398,6 @@ try {
             const multiQ = isMultiQuestionInput(keyword);
             let results = [];
 
-            // Nếu là cụm nhiều câu hỏi cùng lúc, ưu tiên hỏi thẳng AI để trả đủ từng câu
             if (!multiQ) {
                 let hits = [];
                 for (const e of INDEX) {
@@ -397,6 +448,11 @@ try {
                 return;
             }
 
+            if (!isContextValid()) {
+                output.innerHTML = '<div style="color:#b45309; font-size:11px;">// Extension vừa cập nhật. Bấm F5 tải lại trang...</div>';
+                return;
+            }
+
             output.innerHTML = '<div style="color:#1565c0; font-style:italic; font-size:11px;">// Đang hỏi Gemini...</div>';
 
             try {
@@ -405,7 +461,9 @@ try {
                 renderItems([{ q: keyword, a: answer }]);
             } catch (err) {
                 if (currentSeq !== searchSeq || !activePanel || activePanel.el !== cmd) return;
-                if (err.message === "NEED_KEY_PART") {
+                if (err.message === "CONTEXT_INVALIDATED") {
+                    output.innerHTML = `<div style="color:#b45309; font-size:11px;">// Extension vừa cập nhật. Bấm F5 tải lại trang...</div>`;
+                } else if (err.message === "NEED_KEY_PART") {
                     output.innerHTML = `<div style="color:#1565c0; font-size:11px;">// Nhập mật khẩu ở ô trên...</div>`;
                 } else {
                     output.innerHTML = `<div style="color:#b91c1c; font-size:11px;">// Lỗi Gemini: ${escapeHtml(err.message)}</div>`;
@@ -413,7 +471,9 @@ try {
             }
         }
 
-        input.addEventListener('input', (e) => doSearch(e.target.value, { fromSelection: false }));
+        input.addEventListener('input', (e) => {
+            doSearch(e.target.value, { fromSelection: false }).catch(() => {});
+        });
 
         let isDragging = false, offsetX, offsetY;
         header.addEventListener('mousedown', (e) => {
@@ -453,19 +513,19 @@ try {
         else input.focus();
     }
 
-    const origDestroy = destroyPanel;
-    destroyPanel = function () {
-        if (activePanel && typeof activePanel.cleanup === 'function') {
-            activePanel.cleanup();
-        }
-        origDestroy();
-    };
-
     document.addEventListener('mouseup', (e) => {
+        if (!isContextValid()) {
+            if (activePanel) destroyPanel();
+            return;
+        }
         if (!activePanel || !activePanel.el) return;
         if (activePanel.el.contains(e.target)) return;
         clearTimeout(selectionTimer);
         selectionTimer = setTimeout(() => {
+            if (!isContextValid()) {
+                if (activePanel) destroyPanel();
+                return;
+            }
             if (!activePanel || !activePanel.el) return;
             const text = window.getSelection().toString().trim();
             if (text && text.length > 1) {
@@ -482,37 +542,45 @@ try {
                         if (typeof activePanel.syncStepUI === 'function') activePanel.syncStepUI();
                         const inp = activePanel.el.querySelector('input[type="text"]');
                         if (inp) inp.value = combined;
-                        activePanel.doSearch(combined, { fromSelection: true });
+                        activePanel.doSearch(combined, { fromSelection: true }).catch(() => {});
                         return;
                     }
                 }
                 const inp = activePanel.el.querySelector('input[type="text"]');
                 if (inp) inp.value = text;
-                activePanel.doSearch(text, { fromSelection: true });
+                activePanel.doSearch(text, { fromSelection: true }).catch(() => {});
             }
         }, 250);
     }, true);
 
     document.addEventListener('keydown', (e) => {
-        if (e.altKey && e.code === 'KeyZ') {
+        if (e.altKey && e.code === 'KeyC') {
+            if (!isContextValid()) {
+                if (activePanel) destroyPanel();
+                return;
+            }
             e.preventDefault();
             e.stopPropagation();
             twoStepMode = !twoStepMode;
             if (!twoStepMode) stagedPart1 = "";
             if (!activePanel || !activePanel.el) {
-                createPanel();
+                createPanel().catch(() => {});
             } else if (typeof activePanel.syncStepUI === 'function') {
                 activePanel.syncStepUI();
             }
             return;
         }
         if (e.altKey && e.code === 'KeyX') {
+            if (!isContextValid()) {
+                if (activePanel) destroyPanel();
+                return;
+            }
             e.preventDefault();
             e.stopPropagation();
             if (activePanel && activePanel.el) {
                 destroyPanel();
             } else {
-                createPanel();
+                createPanel().catch(() => {});
             }
         }
         if (e.code === 'Escape' && activePanel && activePanel.el) {
